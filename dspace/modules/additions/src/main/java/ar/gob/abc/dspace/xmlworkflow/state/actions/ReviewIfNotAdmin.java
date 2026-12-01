@@ -27,8 +27,6 @@ public class ReviewIfNotAdmin extends ClaimAction{
 			ctx.restoreAuthSystemState();
 		}
 		boolean isValid;
-		boolean isAdmin = !authorizeService.isAdmin(ctx);
-		boolean isCollectionAdmin = !authorizeService.isAdmin(ctx, wfi.getCollection());
 		if (!authorizeService.isAdmin(ctx) && !authorizeService.isAdmin(ctx, wfi.getCollection()))
 			isValid = super.isValidUserSelection(ctx, wfi, hasUI);
 		else
