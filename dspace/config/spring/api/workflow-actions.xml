@@ -9,6 +9,7 @@
     <bean id="editactionAPI" class="org.dspace.xmlworkflow.state.actions.processingaction.AcceptEditRejectAction" scope="prototype"/>
     <bean id="finaleditactionAPI" class="org.dspace.xmlworkflow.state.actions.processingaction.FinalEditAction" scope="prototype"/>
     <bean id="singleuserreviewactionAPI" class="org.dspace.xmlworkflow.state.actions.processingaction.SingleUserReviewAction" scope="prototype"/>
+    <bean id="reviewIfNotAdminAPI" class="ar.gob.abc.dspace.xmlworkflow.state.actions.userassignment.ReviewIfNotAdmin" scope="prototype"/>
 
     <bean id="selectrevieweractionAPI" class="org.dspace.xmlworkflow.state.actions.processingaction.SelectReviewerAction" scope="prototype">
         <property name="role" ref="scoreassignedreviewer"/>
@@ -108,6 +109,12 @@
     	<constructor-arg type="java.lang.String" value="rejectrole"/>
     	<property name="processingAction" ref="rejectroleAPI"/>
     	<property name="requiresUI" value="true"/>
+    </bean>
+
+    <bean id="ReviewIfNotAdmin" class="org.dspace.xmlworkflow.state.actions.UserSelectionActionConfig" scope="prototype">
+        <constructor-arg type="java.lang.String" value="reviewIfNotAdmin"/>
+        <property name="processingAction" ref="reviewIfNotAdminAPI"/>
+        <property name="requiresUI" value="true"/>
     </bean>
 
 </beans>
