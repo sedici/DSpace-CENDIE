@@ -409,7 +409,7 @@
                     <label>ISSN</label>
                     <input-type>onebox</input-type>
                     <hint>Ingrese el ISSN de la publicación periódica</hint>
-                    <type-bind>Publicación periódica</type-bind>
+                    <type-bind>Artículo, Publicación periódica</type-bind>
                 </field>
             </row>
 
