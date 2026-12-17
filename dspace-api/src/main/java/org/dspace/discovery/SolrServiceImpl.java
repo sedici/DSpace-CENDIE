@@ -17,6 +17,7 @@ import java.io.StringWriter;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -26,6 +27,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 import jakarta.mail.MessagingException;
 import org.apache.commons.collections4.CollectionUtils;
@@ -108,6 +110,20 @@ public class SolrServiceImpl implements SearchService, IndexingService {
     // Suffix of the solr field used to index the facet/filter so that the facet search can search all word in a
     // facet by indexing "each word to end of value' partial value
     public static final String SOLR_FIELD_SUFFIX_FACET_PREFIXES = "_prefix";
+
+    /**
+     * Solr "local parameters" ("{!...}") and the magic fields "_query_" / "_val_" change how Solr
+     * parses a query (parser selection, nested queries). A user-supplied search query is meant to use
+     * the standard query syntax only, so these constructs are rejected rather than passed through.
+     * The magic fields only take effect as a field name (followed by ":"), so ordinary words that merely
+     * contain them (e.g. "cross_val_score") are still allowed. There is deliberately no boundary before
+     * the field name: the parser can start a new token directly after characters that look like part of
+     * a longer field name, so a field name that merely ends in a magic field name is rejected as well.
+     * U+3000 is listed because the parser skips it as whitespace, while "\s" does not match it.
+     * The parser also skips (nested) C-style comments, so a magic field name followed by "/*" is rejected too.
+     */
+    private static final Pattern SOLR_LOCAL_PARAMS =
+        Pattern.compile("\\{\\s*!|_(?:query|val)_[\\s\\u3000]*(?::|/\\*)", Pattern.CASE_INSENSITIVE);
 
     @Autowired
     protected ContentServiceFactory contentServiceFactory;
@@ -594,6 +610,58 @@ public class SolrServiceImpl implements SearchService, IndexingService {
         return reindexItem || !inIndex;
     }
 
+    /**
+     * Retrieves from Solr the list of administrable communities and collections for the
+     * current user based on a clause containing the e-person and group IDs.
+     * Builds and returns the "location" query part for these DSO's.
+     *
+     * @param epersonAndGroupClause A Solr filter clause containing one or more IDs combined with OR,
+     *                 e.g. {@code "eUUIDe1 OR gUUIDg2 OR gUUIDg3 OR ..."}.
+     *
+     * @return An empty string if no administrable DSO exists, or a string in the form
+     *         {@code "location:(mUUID1 OR lUUID2 ... )"} when there are administrable DSO's.
+     */
+    @Override
+    public String createLocationQueryForAdministrableDSOs(String epersonAndGroupClause) {
+        StringBuilder locationQuery = new StringBuilder();
+        try {
+
+            SolrQuery solrQuery = new SolrQuery();
+
+            String query = "*:*";
+            solrQuery.setQuery(query);
+            solrQuery.addField(SearchUtils.RESOURCE_ID_FIELD);
+            solrQuery.addField(SearchUtils.RESOURCE_TYPE_FIELD);
+            solrQuery.addFilterQuery("(" + SearchUtils.RESOURCE_TYPE_FIELD + ":" + IndexableCommunity.TYPE + " OR "
+                + SearchUtils.RESOURCE_TYPE_FIELD + ":" + IndexableCollection.TYPE + ")");
+            solrQuery.addFilterQuery("admin:(" + epersonAndGroupClause + ")");
+            solrQuery.setRows(Integer.MAX_VALUE);
+
+            QueryResponse solrQueryResponse = solrSearchCore.getSolr().query(solrQuery,
+                solrSearchCore.REQUEST_METHOD);
+            if (solrQueryResponse != null) {
+                List<String> containerUUIDs = new ArrayList<>();
+                for (SolrDocument doc : solrQueryResponse.getResults()) {
+                    String type = (String) doc.getFieldValue(SearchUtils.RESOURCE_TYPE_FIELD);
+                    String uniqueID = (String) doc.getFieldValue(SearchUtils.RESOURCE_ID_FIELD);
+                    if (IndexableCommunity.TYPE.equals(type)) {
+                        containerUUIDs.add("m" + uniqueID);
+                    } else if (IndexableCollection.TYPE.equals(type)) {
+                        containerUUIDs.add("l" + uniqueID);
+                    }
+                }
+                if (!containerUUIDs.isEmpty()) {
+                    locationQuery.append("location:(");
+                    locationQuery.append(String.join(" OR ", containerUUIDs));
+                    return locationQuery.append(")").toString();
+                }
+            }
+        } catch (Exception e) {
+            log.error("Failed to retrieve administrable communities and collections from Solr:", e);
+        }
+        return "";
+    }
+
     @Override
     public String createLocationQueryForAdministrableItems(Context context)
         throws SQLException {
@@ -781,6 +849,66 @@ public class SolrServiceImpl implements SearchService, IndexingService {
         }
     }
 
+    /**
+     * Reject a user-supplied query that carries Solr local parameters ("{!...}") or a magic field
+     * ("_query_" / "_val_"), which would change how Solr parses the query. The check runs on both the
+     * raw query and a de-escaped copy, because the standard parser decodes "\\uXXXX" and backslash
+     * escapes in a field name before it resolves magic fields. An escaped query character such as
+     * "\\{\\!" or "\\:" stays literal text to the parser, so an already escaped query is accepted.
+     *
+     * @param query the user-supplied query, may be {@code null}
+     * @throws IllegalArgumentException if the query carries local parameters or a magic field
+     */
+    public static void rejectSolrLocalParameters(String query) {
+        if (query != null
+                && (SOLR_LOCAL_PARAMS.matcher(query).find()
+                    || SOLR_LOCAL_PARAMS.matcher(decodeSolrEscapes(query)).find())) {
+            throw new IllegalArgumentException("Solr local parameters are not allowed in a search query");
+        }
+    }
+
+    /**
+     * Decode the escape mechanisms the Solr standard parser applies ("\\uXXXX" sequences and backslash
+     * escapes), used only to decide whether to reject a query; the query sent to Solr is untouched.
+     * Only escaped field name characters are decoded: any other escaped character is literal text to the
+     * parser (never syntax), so it is kept escaped and cannot complete a match.
+     */
+    private static String decodeSolrEscapes(String query) {
+        StringBuilder out = new StringBuilder(query.length());
+        for (int i = 0; i < query.length(); i++) {
+            char c = query.charAt(i);
+            if (c != '\\' || i + 1 >= query.length()) {
+                out.append(c);
+                continue;
+            }
+            char next = query.charAt(i + 1);
+            if (next == 'u' && i + 6 <= query.length()) {
+                try {
+                    char decoded = (char) Integer.parseInt(query.substring(i + 2, i + 6), 16);
+                    out.append(isFieldNameChar(decoded) ? String.valueOf(decoded) : query.substring(i, i + 6));
+                    i += 5;
+                    continue;
+                } catch (NumberFormatException e) {
+                    // Not a valid "\\uXXXX": fall through and treat it as an escaped "u".
+                }
+            }
+            if (isFieldNameChar(next)) {
+                out.append(next);
+            } else {
+                out.append(c).append(next);
+            }
+            i++;
+        }
+        return out.toString();
+    }
+
+    /**
+     * Whether the character can be part of the magic field names "_query_" / "_val_".
+     */
+    private static boolean isFieldNameChar(char c) {
+        return Character.isLetterOrDigit(c) || c == '_';
+    }
+
     protected SolrQuery resolveToSolrQuery(Context context, DiscoverQuery discoveryQuery)
         throws SearchServiceException {
         SolrQuery solrQuery = new SolrQuery();
@@ -788,6 +916,8 @@ public class SolrServiceImpl implements SearchService, IndexingService {
         String query = "*:*";
         if (discoveryQuery.getQuery() != null) {
             query = discoveryQuery.getQuery();
+            // Defense in depth for callers that do not go through DiscoverQueryBuilder (e.g. OpenSearch).
+            rejectSolrLocalParameters(query);
         }
 
         solrQuery.setQuery(query);
@@ -900,8 +1030,20 @@ public class SolrServiceImpl implements SearchService, IndexingService {
         if (0 < discoveryQuery.getHitHighlightingFields().size()) {
             solrQuery.setHighlight(true);
             solrQuery.add(HighlightParams.USE_PHRASE_HIGHLIGHTER, Boolean.TRUE.toString());
+            boolean escapeHTML = configurationService.getBooleanProperty("discovery.highlights.escape-html", true);
+            String[] renderHTMLForFields =
+                configurationService.getArrayProperty("discovery.highlights.html-allowed-fields");
             for (DiscoverHitHighlightingField highlightingField : discoveryQuery.getHitHighlightingFields()) {
                 solrQuery.addHighlightField(highlightingField.getField() + "_hl");
+                boolean allowHTMLInField = Arrays.stream(renderHTMLForFields)
+                    .anyMatch(field -> highlightingField.getField().matches(field));
+                if (!escapeHTML || allowHTMLInField) {
+                    solrQuery.add("f." + highlightingField.getField() + "_hl." + HighlightParams.METHOD, "original");
+                } else {
+                    solrQuery.add("f." + highlightingField.getField() + "_hl." + HighlightParams.METHOD, "unified");
+                    solrQuery.add("f." + highlightingField.getField() + "_hl." + HighlightParams.ENCODER, "html");
+                }
+
                 solrQuery.add("f." + highlightingField.getField() + "_hl." + HighlightParams.FRAGSIZE,
                               String.valueOf(highlightingField.getMaxChars()));
                 solrQuery.add("f." + highlightingField.getField() + "_hl." + HighlightParams.SNIPPETS,
@@ -1184,6 +1326,8 @@ public class SolrServiceImpl implements SearchService, IndexingService {
             }
 
             SolrQuery solrQuery = new SolrQuery();
+            // Defense in depth: this entry point also places a caller-supplied query straight into Solr.
+            rejectSolrLocalParameters(query);
             solrQuery.setQuery(query);
             //Only return obj identifier fields in result doc
             solrQuery.setFields(SearchUtils.RESOURCE_ID_FIELD, SearchUtils.RESOURCE_TYPE_FIELD);
@@ -1248,7 +1392,7 @@ public class SolrServiceImpl implements SearchService, IndexingService {
             filterQuery.append(":");
             if ("equals".equals(operator) || "notequals".equals(operator)) {
                 //DO NOT ESCAPE RANGE QUERIES !
-                if (!value.matches("\\[.*TO.*\\]")) {
+                if (!isRangeQuery(value)) {
                     value = ClientUtils.escapeQueryChars(value);
                     filterQuery.append(value);
                 } else {
@@ -1261,7 +1405,7 @@ public class SolrServiceImpl implements SearchService, IndexingService {
                 }
             } else {
                 //DO NOT ESCAPE RANGE QUERIES !
-                if (!value.matches("\\[.*TO.*\\]")) {
+                if (!isRangeQuery(value)) {
                     value = ClientUtils.escapeQueryChars(value);
                     filterQuery.append("\"").append(value).append("\"");
                 } else {
@@ -1274,6 +1418,54 @@ public class SolrServiceImpl implements SearchService, IndexingService {
 
         result.setFilterQuery(filterQuery.toString());
         return result;
+    }
+
+    /**
+     * Determine whether a filter value is a single, well-formed Solr range query,
+     * i.e. <code>[x TO y]</code>, so that it can be passed through without escaping.
+     * <p>
+     * This replaces the regular expression <code>\[.*TO.*\]</code>, whose two unbounded
+     * wildcards around the literal <code>TO</code> allowed a crafted filter value to drive
+     * matching into quadratic time (CodeQL <code>java/polynomial-redos</code>). The check below
+     * runs in linear time and, unlike the old regexp, requires exactly one <code>TO</code>
+     * separator with two bounds that carry no query-syntax characters, so a value that only
+     * looks like a range (e.g. <code>[a TO b] ... [c TO d]</code>) is escaped as an ordinary value.
+     *
+     * @param value the filter value to inspect
+     * @return true if the value is a single range query and must not be escaped
+     */
+    protected static boolean isRangeQuery(String value) {
+        if (value.length() < 5 || value.charAt(0) != '[' || value.charAt(value.length() - 1) != ']') {
+            return false;
+        }
+        String inner = value.substring(1, value.length() - 1);
+        int separator = inner.indexOf(" TO ");
+        if (separator < 0 || inner.indexOf(" TO ", separator + 1) >= 0) {
+            return false;
+        }
+        return isRangeBound(inner.substring(0, separator)) && isRangeBound(inner.substring(separator + 4));
+    }
+
+    /**
+     * A range bound is non-empty and free of characters that carry query syntax, whitespace, control
+     * characters, or a backslash, so that passing it through unescaped cannot change how Solr parses
+     * the surrounding query. Control characters are rejected as well so that a line terminator such as
+     * U+0085, which {@link Character#isWhitespace(char)} does not classify as whitespace, cannot slip
+     * through. The backslash is rejected because the standard parser decodes "\\uXXXX" and backslash
+     * escapes, so an escaped bound could otherwise be decoded back into query syntax.
+     */
+    private static boolean isRangeBound(String bound) {
+        if (bound.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < bound.length(); i++) {
+            char c = bound.charAt(i);
+            if (c == '[' || c == ']' || c == '{' || c == '}' || c == '"' || c == '\\'
+                    || Character.isWhitespace(c) || Character.isISOControl(c)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @Override
@@ -1540,6 +1732,27 @@ public class SolrServiceImpl implements SearchService, IndexingService {
         // otherwise you may accidentally BREAK field-based queries (which often
         // rely on special characters to separate the field from the query value)
         return ClientUtils.escapeQueryChars(query);
+    }
+
+    /**
+     * Utility method to format an autocomplete query over a specific field. Combines the escaped query with a
+     * wildcard search over the specified {@code autocompleteField}. This field is typically non-tokenized and
+     * allows recovering searches containing spaces as a single value.
+     *
+     * @param query the user input to search for
+     * @param autocompleteField non-tokenized field used for wildcard autocomplete
+     * @return the constructed Solr query, or the original query if blank
+     */
+    @Override
+    public String formatAutoCompleteQuery(String query, String autocompleteField) {
+        if (StringUtils.isNotBlank(query)) {
+            StringBuilder buildQuery = new StringBuilder();
+            String escapedQuery = escapeQueryChars(query);
+            buildQuery.append("(").append(escapedQuery).append(" OR ").append(autocompleteField).append(":*")
+                .append(escapedQuery).append("*").append(")");
+            return buildQuery.toString();
+        }
+        return query;
     }
 
     @Override

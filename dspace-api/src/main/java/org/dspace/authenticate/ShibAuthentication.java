@@ -76,6 +76,12 @@ public class ShibAuthentication implements AuthenticationMethod {
     private static final Logger log = LogManager.getLogger(ShibAuthentication.class);
 
     /**
+     * The only request path on which Shibboleth values are read from HTTP headers. This path is handled by the
+     * Shibboleth SP; on other paths only request attributes (e.g. AJP) are used.
+     */
+    private static final String SHIBBOLETH_LOGIN_PATH = "/api/authn/shibboleth";
+
+    /**
      * Additional metadata mappings
      **/
     protected Map<String, String> metadataHeaderMap = null;
@@ -160,7 +166,7 @@ public class ShibAuthentication implements AuthenticationMethod {
      * SUCCESS - authenticated OK. <br>
      * BAD_CREDENTIALS - user exists, but credentials (e.g. passwd)
      * don't match <br>
-     * CERT_REQUIRED - not allowed to login this way without X.509 cert.
+     * CERT_REQUIRED - not allowed to login this way without a cert.
      * <br>
      * NO_SUCH_USER - user not found using this method. <br>
      * BAD_ARGS - user/pw not appropriate for this method
@@ -417,8 +423,7 @@ public class ShibAuthentication implements AuthenticationMethod {
      * Predicate, is this an implicit authentication method. An implicit method
      * gets credentials from the environment (such as an HTTP request or even
      * Java system properties) rather than the explicit username and password.
-     * For example, a method that reads the X.509 certificates in an HTTPS
-     * request is implicit.
+     * For example, a method that provides IP-based authentication is implicit.
      *
      * @return true if this method uses implicit authentication.
      */
@@ -871,7 +876,7 @@ public class ShibAuthentication implements AuthenticationMethod {
 
             String[] nameParts = MetadataFieldName.parse(field);
             ePersonService.setMetadataSingleValue(context, eperson,
-                    nameParts[0], nameParts[1], nameParts[2], value, null);
+                    nameParts[0], nameParts[1], nameParts[2], null, value);
             log.debug("Updated the eperson's '{}' metadata using header: '{}' = '{}'.",
                     field, header, value);
         }
@@ -917,7 +922,7 @@ public class ShibAuthentication implements AuthenticationMethod {
                     " is not allowed to login.");
             return BAD_ARGS;
         } else if (eperson.getRequireCertificate()) {
-            // this user can only login with x.509 certificate
+            // this user can only login with a certificate
             log.error(
                 "Shibboleth-based password authentication failed for user " + username + " because the eperson object" +
                     " requires a certificate to authenticate..");
@@ -1080,6 +1085,14 @@ public class ShibAuthentication implements AuthenticationMethod {
 
 
     /**
+     * Whether the request targets {@value #SHIBBOLETH_LOGIN_PATH}, the only path on which HTTP headers are read.
+     * Compares the raw request URI, so an encoded or otherwise rewritten path does not qualify.
+     */
+    private static boolean isShibbolethLoginRequest(HttpServletRequest request) {
+        return (request.getContextPath() + SHIBBOLETH_LOGIN_PATH).equals(request.getRequestURI());
+    }
+
+    /**
      * Find a particular Shibboleth header value and return the all values.
      * The header name uses a bit of fuzzy logic, so it will first try case
      * sensitive, then it will try lowercase, and finally it will try uppercase.
@@ -1106,6 +1119,10 @@ public class ShibAuthentication implements AuthenticationMethod {
         }
 
         // Second try to get the value from the header
+        if (StringUtils.isEmpty(value) && !isShibbolethLoginRequest(request)) {
+            log.debug("Ignoring header '{}' on {}: not the Shibboleth login endpoint.", name, request.getRequestURI());
+            return null;
+        }
         if (StringUtils.isEmpty(value)) {
             value = request.getHeader(name);
         }
