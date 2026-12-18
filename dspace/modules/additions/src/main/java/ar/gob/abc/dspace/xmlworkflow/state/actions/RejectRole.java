@@ -24,7 +24,7 @@ public class RejectRole extends ClaimAction {
 		Group group = DSpaceServicesFactory.getInstance().getServiceManager().getServiceByName(
 			    "ePersonServiceFactory",
 			    EPersonServiceFactory.class
-			).getGroupService().findByName(context, "CENDIE Biblio");
+			).getGroupService().findByName(context, "Grupos carga directa");
 		boolean isBiblio = isBiblioM(group, wfi.getSubmitter());
 		if(!isBiblio) {
 			return super.isValidUserSelection(context, wfi, hasUI);
