@@ -24,7 +24,7 @@
     <bean id="autoassignactionAPI" class="org.dspace.xmlworkflow.state.actions.userassignment.AutoAssignAction" scope="prototype"/>
     <bean id="noUserSelectionActionAPI" class="org.dspace.xmlworkflow.state.actions.userassignment.NoUserSelectionAction" scope="prototype"/>
     <bean id="assignoriginalsubmitteractionAPI" class="org.dspace.xmlworkflow.state.actions.userassignment.AssignOriginalSubmitterAction" scope="prototype"/>
-	<bean id="rejectroleAPI" class="ar.gob.abc.dspace.xmlworkflow.state.actions.userassignment.RejectRole" scope="prototype"/>
+	<bean id="rejectroleAPI" class="ar.gob.abc.dspace.xmlworkflow.state.actions.RejectRole" scope="prototype"/>
 
     <bean id="reviewaction" class="org.dspace.xmlworkflow.state.actions.WorkflowActionConfig" scope="prototype">
         <constructor-arg type="java.lang.String" value="reviewaction"/>
@@ -99,6 +99,12 @@
     	<constructor-arg type="java.lang.String" value="rejectrole"/>
     	<property name="processingAction" ref="rejectroleAPI"/>
     	<property name="requiresUI" value="true"/>
+    </bean>
+
+    <bean id="ReviewIfNotAdmin" class="org.dspace.xmlworkflow.state.actions.UserSelectionActionConfig" scope="prototype">
+        <constructor-arg type="java.lang.String" value="reviewIfNotAdmin"/>
+        <property name="processingAction" ref="reviewIfNotAdminAPI"/>
+        <property name="requiresUI" value="true"/>
     </bean>
 
 </beans>

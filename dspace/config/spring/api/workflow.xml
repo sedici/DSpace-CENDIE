@@ -25,12 +25,9 @@
 
     <!--Standard DSpace workflow-->
     <bean name="defaultWorkflow" class="org.dspace.xmlworkflow.state.Workflow">
-        <property name="firstStep" ref="reviewstep"/>
+        <property name="firstStep" ref="CENDIE-ADMIN_review"/>
         <property name="steps">
             <util:list>
-                <ref bean="reviewstep"/>
-                <ref bean="editstep"/>
-                <ref bean="finaleditstep"/>
                 <ref bean="CENDIE-ADMIN_review"/>
             </util:list>
         </property>
@@ -87,7 +84,7 @@
             <property name="role">
             <bean class="org.dspace.xmlworkflow.Role" name="Administrador_CENDIE">
                 <property name="scope" value="#{ T(org.dspace.xmlworkflow.Role.Scope).REPOSITORY}"/>
-                <property name="name" value="CENDIE ADMIN"/>
+                <property name="name" value="CENDIE Reviewer"/>
                 <property name="description" value="Rol asigando para las personas encargadas de gestionar el repositorio, principalmente a partir de la carga."/>
             </bean>
         </property>
